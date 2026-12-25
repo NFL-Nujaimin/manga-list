@@ -1,4 +1,4 @@
-import { STATUSES, load, save, cleanEntries, newEntry, setStatus, setProgress, search, matchTitles, refresh, parseList, today, stamp, remember } from './core.js';
+import { STATUSES, load, save, cleanEntries, newEntry, setStatus, setProgress, search, matchTitles, refresh, parseList, sameName, today, stamp, remember } from './core.js';
 import * as cloud from './sync.js';
 
 const $ = s => document.querySelector(s);
@@ -8,7 +8,8 @@ const db = load();
 cloud.prepare(db);
 remember(db);
 const find = id => db.entries.find(e => e.id === id);
-const nameOf = m => (db.settings.titles === 'romaji' ? m.romaji || m.english : m.english || m.romaji);
+const official = m => (db.settings.titles === 'romaji' ? m.romaji || m.english : m.english || m.romaji);
+const nameOf = m => m.name || official(m);
 
 const ui = { tab: 'library', status: 'all', kind: '', sort: 'updated', filter: '' };
 const found = { text: '', country: '', items: [], page: 0, more: false, busy: false, error: '', loaded: false };
@@ -114,7 +115,7 @@ function drawLibrary() {
 }
 function drawRows() {
   const f = ui.filter.trim().toLowerCase();
-  const list = db.entries.filter(e => (ui.status === 'all' || e.status === ui.status) && (!f || [e.english, e.romaji, e.native].some(t => t.toLowerCase().includes(f)))).sort(SORTS[ui.sort]);
+  const list = db.entries.filter(e => (ui.status === 'all' || e.status === ui.status) && (!f || [e.name, e.english, e.romaji, e.native].some(t => t.toLowerCase().includes(f)))).sort(SORTS[ui.sort]);
   $('#rows').innerHTML = list.length ? `<ul class="list">${list.map(e => `<li class="row">
     <button class="open" data-act="open" data-id="${esc(e.id)}">${cover(e, `<span class="obi">${progress(e)}</span>`)}
       <span class="info"><span class="title">${esc(nameOf(e))}</span><span class="meta">${facts(e)}</span>
@@ -175,13 +176,14 @@ function openSheet(media) {
 }
 function drawSheet() {
   const e = find(openMedia.id), m = e || openMedia;
-  body.innerHTML = `<div class="top">${cover(m)}<div><h2>${esc(nameOf(m))}</h2>
+  body.innerHTML = `<div class="top">${cover(m)}<div><h2>${esc(nameOf(m))}</h2>${m.name ? `<p class="small">${esc(official(m))}</p>` : ''}
     <p class="soft small">${facts(m)}${m.total ? ` · ${m.total} chapters` : ''}</p>${m.genres.length ? `<p class="soft small">${esc(m.genres.slice(0, 4).join(', '))}</p>` : ''}</div>
     <button class="close" data-act="close" aria-label="Close">×</button></div>
   <div><h2>${e ? 'In my list' : 'Add to'}</h2><div class="seg">${Object.entries(STATUSES).map(([k, l]) => `<button class="btn" data-act="set" data-v="${k}" aria-pressed="${e?.status === k}">${l}</button>`).join('')}</div></div>
   ${e ? `<label class="lab">Chapters read${e.total ? ` (of ${e.total})` : ''}<span class="step"><button class="btn" data-act="minus" aria-label="One chapter less">−</button><input class="field" id="prog" type="number" inputmode="numeric" min="0" value="${e.progress}"><button class="btn main" data-act="plus" data-id="${esc(e.id)}" aria-label="One chapter more">+</button></span></label>
   <label class="lab">My score<select class="field" id="score">${options([[0, 'Not scored'], ...Array.from({ length: 10 }, (_, i) => [10 - i, 10 - i])], e.score)}</select></label>
   <div class="two"><label class="lab">Started<input class="field" id="start" type="date" value="${e.start}"></label><label class="lab">Finished<input class="field" id="finish" type="date" value="${e.finish}"></label></div>
+  <label class="lab">My name for it<input class="field" id="name" autocomplete="off" placeholder="${esc(official(e))}" value="${esc(e.name)}"></label>
   <label class="lab">Notes<textarea class="field" id="notes" rows="4">${esc(e.notes)}</textarea></label>` : ''}
   ${m.about ? `<div><h2>About</h2><p class="desc soft">${esc(m.about)}</p></div>` : ''}
   ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">View on AniList</a>` : ''}
@@ -316,6 +318,7 @@ function addImported() {
     const m = r.options[r.pick] || manual(r.title);
     if (find(m.id)) continue;
     const e = newEntry(m, r.status, r.progress);
+    if (!sameName(e, r.title)) e.name = r.title; // keep the name you know it by
     e.start = e.finish = ''; // imported titles were not started or finished today
     db.entries.push(e); added.add(e.id); n++;
   }
@@ -399,6 +402,7 @@ document.addEventListener('change', async ev => {
   else if (t.id === 'titles') { db.settings.titles = t.value; commit(); }
   else if (t.id === 'impStatus') imp.status = t.value;
   else if (t.id === 'prog') { changeProgress(e, t.value); refreshViews(); }
+  else if (t.id === 'name') { e.name = t.value.trim(); e.updated = Date.now(); commit(); refreshViews(); }
   else if (t.id === 'score') { e.score = +t.value; e.updated = Date.now(); commit(); }
   else if (t.id === 'start' || t.id === 'finish') { e[t.id] = t.value; e.updated = Date.now(); commit(); }
   else if (t.dataset.row) { imp.rows[t.dataset.row].use = t.checked; drawImportKeep(); }

@@ -46,7 +46,7 @@ export function cleanEntries(list) {
   if (!Array.isArray(list)) return [];
   const seen = new Set();
   return list.filter(e => e && typeof e === 'object' && /^(?!__)[\w-]{1,80}$/.test(e.id) && (e.english || e.romaji)).map(e => ({
-    id: String(e.id), english: str(e.english, 400), romaji: str(e.romaji, 400), native: str(e.native, 400),
+    id: String(e.id), english: str(e.english, 400), romaji: str(e.romaji, 400), name: str(e.name, 400), native: str(e.native, 400),
     cover: https(str(e.cover)), kind: str(e.kind, 20) || 'Manga', pub: str(e.pub, 30), total: num(e.total), year: num(e.year),
     genres: Array.isArray(e.genres) ? e.genres.map(g => str(g, 40)).filter(Boolean) : [],
     about: str(e.about), url: https(str(e.url)),
@@ -58,7 +58,7 @@ export function cleanEntries(list) {
 /* ---------- list rules ---------- */
 export function newEntry(media, status, progress = 0) {
   const now = Date.now();
-  const e = { ...media, status: 'plan', progress, score: 0, notes: '', start: '', finish: '', added: now, updated: now };
+  const e = { name: '', ...media, status: 'plan', progress, score: 0, notes: '', start: '', finish: '', added: now, updated: now };
   if (status !== 'plan') setStatus(e, status);
   return e;
 }
@@ -122,14 +122,15 @@ export async function search(text, country, page, signal) {
   const { Page } = await ask(q, text ? { s: text, p: page } : { p: page }, signal);
   return { items: Page.media.map(fromAniList), more: Page.pageInfo.hasNextPage };
 }
+const letters = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+export const sameName = (m, t) => [m.english, m.romaji, m.native].some(n => letters(n) === letters(t));
 // Several titles per request, because AniList limits requests per minute.
 export async function matchTitles(titles) {
   const q = `query(${titles.map((_, i) => `$s${i}:String`)}){${titles.map((_, i) => `r${i}:Page(perPage:4){media(search:$s${i},sort:SEARCH_MATCH,${args()}){${FIELDS}}}`).join(' ')}}`;
   const data = await ask(q, Object.fromEntries(titles.map((t, i) => ['s' + i, t])));
-  const plain = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
   // An exact name beats AniList's order, which can put spin-offs first.
   return titles.map((t, i) => {
-    const exact = m => [m.english, m.romaji, m.native].some(n => plain(n) === plain(t));
+    const exact = m => sameName(m, t);
     return data['r' + i].media.map(fromAniList).sort((a, b) => exact(b) - exact(a));
   });
 }
@@ -140,7 +141,7 @@ export async function refresh(ids) {
 
 /* ---------- import ---------- */
 const HEADINGS = [
-  [/^(currently )?reading$/i, 'reading'], [/^(read|completed?|finished|done)$/i, 'read'],
+  [/^(currently )?reading$/i, 'reading'], [/^((finished|completed?|done)( (read|reading))?|read)$/i, 'read'],
   [/^(plan(ned)?( to read)?|to read|want to read|ptr|wishlist)$/i, 'plan'], [/^dropped$/i, 'dropped'],
 ];
 const asStatus = t => HEADINGS.find(([re]) => re.test(t.trim()))?.[1];
@@ -154,6 +155,7 @@ export function parseList(text, fallback) {
     if (!line) continue;
     const head = asStatus(line.replace(/\s*[(\[]?\d*[)\]]?\s*:?\s*$/, ''));
     if (head) { status = head; continue; }
+    if (!out.length && /^my\b.*\blist$/i.test(line)) continue; // a heading for the whole list
     let own = status, progress = 0;
     const cells = line.match(/^"((?:[^"]|"")*)"\s*(?:,(.*))?$/);
     let rest = cells ? cells[2] || '' : line, title = cells ? cells[1].replace(/""/g, '"') : '';
