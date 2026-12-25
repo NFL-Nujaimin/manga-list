@@ -2,7 +2,7 @@
 
 A personal manga and manhwa tracker for iPhone and Mac. Search a title, add it, and keep it in Reading, Read, Plan to Read or Dropped, with chapter progress, score, notes and dates.
 
-It is a plain web app with no build step. Titles and covers come from the [AniList](https://anilist.co) API.
+It is a plain web app with no build step. Search asks [AniList](https://anilist.co), [MangaBaka](https://mangabaka.org) and [Kitsu](https://kitsu.app) together and merges the same series into one result.
 
 The list is saved on the device first, so it always works offline. Once the online copy is set up, changes upload whenever there is internet, and every signed-in device gets them.
 
@@ -53,10 +53,16 @@ Open the same address in Safari, Chrome or another current browser and sign in u
 
 Then open http://localhost:8000.
 
+## New chapters
+
+Once a day, when the app is opened, it looks up the newest chapter of everything in Reading from [MangaBaka](https://mangabaka.org). A title moves to **Ready** at 100 new chapters (change this in More), or when the series ends with chapters left to read.
+
 ## Files
 
 - `core.js`: list rules, storage, AniList requests, import parsing
 - `app.js`: screens and buttons
+- `sources.js`: searching several sites and merging duplicates
+- `latest.js`: newest chapter lookups
 - `sync.js`: sign-in and syncing
 - `firebase-config.js`: your Firebase project values
 - `firestore.rules`: who can read the database

@@ -1,6 +1,6 @@
 // Keeps the app and already-seen covers working offline.
-const SHELL = 'manga-list-shell-v2', COVERS = 'manga-list-covers-v1', MAX_COVERS = 500;
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'sync.js', 'firebase-config.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
+const SHELL = 'manga-list-shell-v3', COVERS = 'manga-list-covers-v1', MAX_COVERS = 500;
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'core.js', 'sync.js', 'latest.js', 'sources.js', 'firebase-config.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil((async () => {

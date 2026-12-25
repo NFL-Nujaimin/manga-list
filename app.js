@@ -1,10 +1,14 @@
-import { STATUSES, load, save, cleanEntries, newEntry, setStatus, setProgress, search, matchTitles, refresh, parseList, sameName, today, stamp, remember } from './core.js';
+import { STATUSES, load, save, cleanEntries, newEntry, setStatus, setProgress, refresh, parseList, letters, today, stamp, remember } from './core.js';
 import * as cloud from './sync.js';
+import { search, match, merge, isExact, NAMES } from './sources.js';
+import { latest, newCount, isReady, lastCheck, check, newlyReady } from './latest.js';
 
 const $ = s => document.querySelector(s);
 const view = $('#view'), sheet = $('#sheet'), body = $('#sheetBody');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const db = load();
+// A search result may already be in the list under another site's id, or as a title added by hand.
+const inList = m => find(m.id) || (m.ids && db.entries.find(e => Object.values(m.ids).includes(e.id) || (e.id.startsWith('my') && isExact(m, e.english))));
 cloud.prepare(db);
 remember(db);
 const find = id => db.entries.find(e => e.id === id);
@@ -90,24 +94,45 @@ function toast(msg, undo) {
 // An old Undo must never roll back something newer.
 const hideToast = () => { $('#toast').className = ''; };
 
+/* ---------- new chapters ---------- */
+const limit = () => db.settings.readyAt || 100;
+async function checkNew(force) {
+  if (!navigator.onLine) { if (force) toast('You need internet to check for new chapters.'); return; }
+  let n = 0, error = '';
+  try { n = await check(db.entries, { force, onFill: (id, apply) => { const e = find(id); if (e && apply(e)) commit(); } }); }
+  catch (err) { error = err.message; }
+  if (force && error) toast(error);
+  if (!n && !error) return;
+  const fresh = newlyReady(db.entries, limit());
+  if (ui.tab === 'more' && !sheet.open && !document.activeElement?.matches('input')) drawMore(); else showRemote();
+  if (fresh.length) toast(fresh.length === 1 ? `${nameOf(fresh[0])} is ready to read` : `${fresh.length} titles are ready to read`);
+  else if (force && !error) toast('Chapters are up to date');
+}
+const ready = e => isReady(e, limit());
+function newText(e) {
+  const l = latest(e), n = newCount(e);
+  return n ? `${n} new${l.done ? ', series ended' : ''}` : '';
+}
+
 /* ---------- pieces ---------- */
 const cover = (m, band = '') => `<span class="cover">${m.cover ? `<img src="${esc(m.cover)}" alt="" loading="lazy">` : `<span class="noart">${esc([...nameOf(m)][0])}</span>`}${band}</span>`;
 const facts = m => [m.kind, m.year, m.pub].filter(Boolean).map(esc).join(' · ');
-const progress = e => `Ch ${e.progress}${e.total ? ` / ${e.total}` : ''}`;
+const progress = e => { const t = e.total || latest(e)?.n; return `Ch ${e.progress}${t >= e.progress ? `/${t}` : ''}`; };
 const chips = (act, items, on) => `<div class="chips">${items.map(([v, l, n]) => `<button class="chip" data-act="${act}" data-v="${v}" aria-pressed="${v === on}">${l}${n == null ? '' : `<span>${n}</span>`}</button>`).join('')}</div>`;
 const options = (o, on) => o.map(([v, l]) => `<option value="${v}"${String(v) === String(on) ? ' selected' : ''}>${l}</option>`).join('');
 
 /* ---------- my list ---------- */
 const SORTS = {
   updated: (a, b) => b.updated - a.updated, title: (a, b) => nameOf(a).localeCompare(nameOf(b)),
+  fresh: (a, b) => newCount(b) - newCount(a) || b.updated - a.updated,
   score: (a, b) => b.score - a.score || b.updated - a.updated, added: (a, b) => b.added - a.added,
 };
 function drawLibrary() {
-  const n = s => s === 'all' ? db.entries.length : db.entries.filter(e => e.status === s).length;
+  const n = s => s === 'all' ? db.entries.length : s === 'ready' ? db.entries.filter(ready).length : db.entries.filter(e => e.status === s).length;
   view.innerHTML = `<div class="head"><h1>My list</h1><button class="sync" data-act="tab" data-tab="more" data-sync>${esc(syncText())}</button></div>
-  ${chips('status', [['all', 'All', n('all')], ...Object.entries(STATUSES).map(([k, l]) => [k, l, n(k)])], ui.status)}
+  ${chips('status', [['all', 'All', n('all')], ['ready', 'Ready', n('ready')], ...Object.entries(STATUSES).map(([k, l]) => [k, l, n(k)])], ui.status)}
   ${db.entries.length ? `<div class="tools"><input class="field" id="filter" type="search" placeholder="Find in my list" aria-label="Find in my list" value="${esc(ui.filter)}">
-  <select class="field" id="sort" aria-label="Sort">${options([['updated', 'Last updated'], ['title', 'Title A–Z'], ['score', 'My score'], ['added', 'Date added']], ui.sort)}</select></div>` : ''}
+  <select class="field" id="sort" aria-label="Sort">${options([['updated', 'Last updated'], ['fresh', 'Most new'], ['title', 'Title A–Z'], ['score', 'My score'], ['added', 'Date added']], ui.sort)}</select></div>` : ''}
   <div id="rows"></div>`;
   drawRows();
   const c = view.querySelector('.chip[aria-pressed=true]');
@@ -115,13 +140,14 @@ function drawLibrary() {
 }
 function drawRows() {
   const f = ui.filter.trim().toLowerCase();
-  const list = db.entries.filter(e => (ui.status === 'all' || e.status === ui.status) && (!f || [e.name, e.english, e.romaji, e.native].some(t => t.toLowerCase().includes(f)))).sort(SORTS[ui.sort]);
+  const list = db.entries.filter(e => (ui.status === 'all' || (ui.status === 'ready' ? ready(e) : e.status === ui.status)) && (!f || [e.name, e.english, e.romaji, e.native].some(t => t.toLowerCase().includes(f)))).sort(SORTS[ui.sort]);
   $('#rows').innerHTML = list.length ? `<ul class="list">${list.map(e => `<li class="row">
     <button class="open" data-act="open" data-id="${esc(e.id)}">${cover(e, `<span class="obi">${progress(e)}</span>`)}
       <span class="info"><span class="title">${esc(nameOf(e))}</span><span class="meta">${facts(e)}</span>
-      <span class="meta">${ui.status === 'all' ? STATUSES[e.status] : ''}${ui.status === 'all' && e.score ? ' · ' : ''}${e.score ? `★ ${e.score}/10` : ''}</span></span></button>
+      <span class="meta">${ui.status === 'all' ? STATUSES[e.status] : ''}${ui.status === 'all' && e.score ? ' · ' : ''}${e.score ? `★ ${e.score}/10` : ''}</span>${newText(e) ? `<span class="new${ready(e) ? ' on' : ''}">${newText(e)}</span>` : ''}</span></button>
     <span class="side">${e.status === 'read' || e.status === 'dropped' ? '' : `<button class="plus" data-act="plus" data-id="${esc(e.id)}" aria-label="One more chapter of ${esc(nameOf(e))}">+1</button>`}</span></li>`).join('')}</ul>`
     : f ? '<div class="empty soft">Nothing in this list matches that.</div>'
+    : ui.status === 'ready' ? `<div class="empty"><h2>Nothing ready yet</h2><p class="soft">A title you are reading shows up here once it has ${limit()} new chapters, or when the series ends.</p></div>`
     : db.entries.length ? `<div class="empty soft">Nothing in ${STATUSES[ui.status]} yet.</div>`
     : `<div class="empty"><h2>Your list is empty</h2><p class="soft">Search for a title to add, or bring in a list you already have.</p><button class="btn main" data-act="tab" data-tab="search">Search titles</button><button class="btn" data-act="import">Import a list</button></div>`;
 }
@@ -138,13 +164,14 @@ function drawResults() {
   const el = $('#results');
   if (!el) return;
   el.innerHTML = `${found.text.trim() || !found.items.length ? '' : '<h2>Popular right now</h2>'}
-  <ul class="list">${found.items.map(m => { const e = find(m.id); return `<li class="row"><button class="open" data-act="open" data-id="${esc(m.id)}">${cover(m)}
+  <ul class="list">${found.items.map(m => { const e = inList(m); return `<li class="row"><button class="open" data-act="open" data-id="${esc(m.id)}">${cover(m)}
     <span class="info"><span class="title">${esc(nameOf(m))}</span><span class="meta">${facts(m)}</span><span class="meta">${m.total ? m.total + ' chapters' : esc(m.genres.slice(0, 2).join(', '))}</span></span></button>
     <span class="side">${e ? `<span class="in">${STATUSES[e.status]}</span>` : `<button class="add" data-act="open" data-id="${esc(m.id)}" aria-label="Add ${esc(nameOf(m))}">Add</button>`}</span></li>`; }).join('')}</ul>
   ${found.error ? `<div class="empty"><p>${esc(found.error)}</p><button class="btn" data-act="retry">Try again</button></div>`
     : found.busy ? '<div class="empty soft">Searching…</div>'
     : found.more ? '<div class="empty"><button class="btn" data-act="more">Show more</button></div>'
     : found.items.length ? '' : '<div class="empty soft">No titles found. Try the Japanese or Korean name, or a shorter search.</div>'}
+  ${found.failed?.length && !found.busy && !found.error ? `<p class="soft small" style="text-align:center">${esc(found.failed.join(' and '))} did not answer, so some titles may be missing.</p>` : ''}
   ${found.text.trim() && !found.busy ? `<div class="empty"><button class="btn" data-act="manual">Add “${esc(found.text.trim())}” by hand</button></div>` : ''}`;
 }
 async function runSearch(page = 1) {
@@ -156,9 +183,11 @@ async function runSearch(page = 1) {
   try {
     const r = await search(found.text.trim(), found.country, page, me.signal);
     if (me !== ctl) return;
-    const have = new Set(found.items.map(i => i.id));
-    found.items.push(...r.items.filter(i => !have.has(i.id)));
-    Object.assign(found, { page, more: r.more, busy: false });
+    // Later pages can hold the same series from another site, so they are merged too.
+    const added = found.items.length ? merge([found.items, r.items]) : r.items;
+    const place = new Map([...found.items, ...r.items].map((m, i) => [m.id, i]));
+    found.items = added.sort((a, b) => (place.get(a.id) ?? 1e6) - (place.get(b.id) ?? 1e6));
+    Object.assign(found, { page, more: r.more, busy: false, failed: r.failed || [] });
   } catch (err) {
     if (me !== ctl) return;
     Object.assign(found, { busy: false, error: err.message });
@@ -181,14 +210,19 @@ function drawSheet() {
     <button class="close" data-act="close" aria-label="Close">×</button></div>
   <div><h2>${e ? 'In my list' : 'Add to'}</h2><div class="seg">${Object.entries(STATUSES).map(([k, l]) => `<button class="btn" data-act="set" data-v="${k}" aria-pressed="${e?.status === k}">${l}</button>`).join('')}</div></div>
   ${e ? `<label class="lab">Chapters read${e.total ? ` (of ${e.total})` : ''}<span class="step"><button class="btn" data-act="minus" aria-label="One chapter less">−</button><input class="field" id="prog" type="number" inputmode="numeric" min="0" value="${e.progress}"><button class="btn main" data-act="plus" data-id="${esc(e.id)}" aria-label="One chapter more">+</button></span></label>
+  ${latest(e) ? `<div class="news"><p><b>Chapter ${latest(e).n} is out.</b> ${newCount(e) ? `${newText(e)}.` : 'You are caught up.'}${latest(e).pause ? ' On hiatus.' : ''}</p>${newCount(e) ? '<button class="btn" data-act="caughtUp">I’m caught up</button>' : ''}<p class="soft small">Count from <a href="${esc(latest(e).url)}" target="_blank" rel="noopener">MangaBaka</a></p></div>` : ''}
   <label class="lab">My score<select class="field" id="score">${options([[0, 'Not scored'], ...Array.from({ length: 10 }, (_, i) => [10 - i, 10 - i])], e.score)}</select></label>
   <div class="two"><label class="lab">Started<input class="field" id="start" type="date" value="${e.start}"></label><label class="lab">Finished<input class="field" id="finish" type="date" value="${e.finish}"></label></div>
   <label class="lab">My name for it<input class="field" id="name" autocomplete="off" placeholder="${esc(official(e))}" value="${esc(e.name)}"></label>
+  <label class="lab">Where I read it<input class="field" id="link" type="url" inputmode="url" autocomplete="off" autocapitalize="off" placeholder="Paste a link" value="${esc(e.link)}"></label>
+  ${e.link ? `<a class="btn main" href="${esc(e.link)}" target="_blank" rel="noopener">Open ${esc(host(e.link))}</a>` : ''}
   <label class="lab">Notes<textarea class="field" id="notes" rows="4">${esc(e.notes)}</textarea></label>` : ''}
+  ${m.ids ? `<p class="soft small">Found on ${esc(Object.keys(NAMES).filter(k => m.ids[k]).map(k => NAMES[k]).join(', '))}</p>` : ''}
   ${m.about ? `<div><h2>About</h2><p class="desc soft">${esc(m.about)}</p></div>` : ''}
-  ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">View on AniList</a>` : ''}
+  ${m.url ? `<a href="${esc(m.url)}" target="_blank" rel="noopener">View on ${esc(host(m.url).startsWith('anilist') ? 'AniList' : host(m.url).startsWith('mangabaka') ? 'MangaBaka' : host(m.url).startsWith('kitsu') ? 'Kitsu' : host(m.url))}</a>` : ''}
   ${e ? '<button class="btn wide bad" data-act="remove">Remove from my list</button>' : ''}`;
 }
+const host = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return 'link'; } };
 function changeProgress(e, n) {
   const old = { ...e };
   const moved = setProgress(e, n);
@@ -206,12 +240,15 @@ function drawMore() {
       <form id="login"><label class="lab">Email<input class="field" id="email" type="email" autocomplete="username" autocapitalize="off" required value="${esc(cloud.account()?.email)}"></label>
       <label class="lab">Password<input class="field" id="password" type="password" autocomplete="current-password" required></label>
       <p class="err" id="loginError" role="alert"></p><button class="btn main">Sign in</button><button class="btn" type="button" data-act="forgot">Email me a password reset</button></form>`}</section>
+  <section class="panel"><h2>New chapters</h2><p class="soft">Titles you are reading move to Ready once enough new chapters are out, or when the series ends. The app checks once a day when you open it.</p>
+  <label class="lab">Tell me after<select class="field" id="readyAt">${options([25, 50, 75, 100, 150, 200].map(n => [n, `${n} new chapters`]), limit())}</select></label>
+  <p class="small">Last check: ${lastCheck(db.entries) ? esc(new Date(lastCheck(db.entries)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })) : 'never'}</p><button class="btn" data-act="checkNew">Check now</button></section>
   <section class="panel"><h2>Import a list</h2><p class="soft">Paste titles from anywhere and the app finds each one.</p><button class="btn main" data-act="import">Import titles</button></section>
   <section class="panel"><h2>Backup</h2><p class="soft">${cloud.account() ? 'Your list is kept online and on this device. A backup file is an extra copy you hold yourself.' : 'Your list is stored only on this device. Clearing the browser or deleting the app from the Home Screen deletes it, so save a backup now and then.'}</p>
   <p class="small">Last backup: ${last ? esc(last) : 'never'}</p><button class="btn" data-act="backup" ${db.entries.length ? '' : 'disabled'}>Save a backup</button><button class="btn" data-act="restore">Restore from a backup</button></section>
   <section class="panel"><h2>Titles</h2><label class="lab">Show titles in<select class="field" id="titles">${options([['english', 'English'], ['romaji', 'Original (romanized)']], db.settings.titles)}</select></label>
   <button class="btn" data-act="refresh" ${db.entries.length ? '' : 'disabled'}>Update chapter counts and covers</button></section>
-  <p class="soft small" style="margin-top:18px">Title information and covers come from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>.</p>`;
+  <p class="soft small" style="margin-top:18px">Titles and covers come from <a href="https://anilist.co" target="_blank" rel="noopener">AniList</a>, <a href="https://mangabaka.org" target="_blank" rel="noopener">MangaBaka</a> (CC BY-NC-SA 4.0) and <a href="https://kitsu.app" target="_blank" rel="noopener">Kitsu</a>. Newest chapter counts come from MangaBaka.</p>`;
 }
 async function backup() {
   const file = new File([JSON.stringify({ app: 'manga-list', version: 1, entries: db.entries, settings: db.settings }, null, 1)], `manga-list-${today()}.json`, { type: 'application/json' });
@@ -274,7 +311,7 @@ function drawImport() {
   view.innerHTML = `<div class="head"><h1>Check matches</h1><button class="btn" data-act="impBack">Back</button></div>
   <p class="soft" style="margin-bottom:12px" role="status">${esc(imp.note)}</p>
   <div class="list">${imp.rows.map((r, i) => {
-    const m = r.options[r.pick], have = m && find(m.id);
+    const m = r.options[r.pick], have = m && inList(m);
     return `<div class="match"><input type="checkbox" data-row="${i}" aria-label="Import ${esc(r.title)}" ${r.use ? 'checked' : ''} ${have || !r.done ? 'disabled' : ''}>
     ${m ? cover(m) : '<span class="cover"></span>'}<div><p class="small soft">${esc(r.title)} · ${STATUSES[r.status]}${r.progress ? ` · Ch ${r.progress}` : ''}</p>
     ${!r.done ? '<p>Waiting…</p>' : have ? `<p><b>${esc(nameOf(m))}</b> is already in your list</p>`
@@ -293,8 +330,8 @@ async function runMatch() {
     job.note = `Finding titles, ${i} of ${job.rows.length} done. Keep the app open.`;
     show();
     try {
-      const res = await matchTitles(part.map(r => r.title));
-      part.forEach((r, k) => { r.options = res[k]; r.pick = res[k].length ? 0 : -1; r.done = true; r.use = !(r.options[0] && find(r.options[0].id)); });
+      const res = await match(part.map(r => r.title));
+      part.forEach((r, k) => { r.options = res[k]; r.pick = res[k].length ? 0 : -1; r.done = true; r.use = !(r.options[0] && inList(r.options[0])); });
       i += SIZE;
       if (i < job.rows.length) await sleep(2200); // stays under AniList's 30 requests a minute
     } catch (err) {
@@ -316,9 +353,9 @@ function addImported() {
   for (const r of imp.rows) {
     if (!r.use) continue;
     const m = r.options[r.pick] || manual(r.title);
-    if (find(m.id)) continue;
+    if (inList(m)) continue;
     const e = newEntry(m, r.status, r.progress);
-    if (!sameName(e, r.title)) e.name = r.title; // keep the name you know it by
+    if (![e.english, e.romaji].some(n => letters(n) === letters(r.title))) e.name = r.title; // keep the name you know it by
     e.start = e.finish = ''; // imported titles were not started or finished today
     db.entries.push(e); added.add(e.id); n++;
   }
@@ -339,8 +376,10 @@ const actions = {
   tab(b) { ui.tab = b.dataset.tab; draw(); scrollTo(0, 0); },
   status(b) { ui.status = b.dataset.v; draw(); },
   country(b) { found.country = b.dataset.v; found.loaded = false; found.items = []; found.busy = false; drawSearch(); },
-  open(b) { const m = find(b.dataset.id) || found.items.find(i => i.id === b.dataset.id); if (m) openSheet(m); },
+  open(b) { const m = find(b.dataset.id) || found.items.find(i => i.id === b.dataset.id); if (m) openSheet(inList(m) || m); },
   plus(b) { const e = find(b.dataset.id); changeProgress(e, e.progress + 1); refreshViews(); },
+  caughtUp() { const e = find(openMedia.id); changeProgress(e, latest(e).n); refreshViews(); },
+  checkNew(b) { b.disabled = true; b.textContent = 'Checking…'; checkNew(true).then(() => { if (ui.tab === 'more') drawMore(); }); },
   minus() { const e = find(openMedia.id); changeProgress(e, Math.max(0, e.progress - 1)); refreshViews(); },
   set(b) {
     const e = find(openMedia.id), s = b.dataset.v;
@@ -403,10 +442,16 @@ document.addEventListener('change', async ev => {
   else if (t.id === 'impStatus') imp.status = t.value;
   else if (t.id === 'prog') { changeProgress(e, t.value); refreshViews(); }
   else if (t.id === 'name') { e.name = t.value.trim(); e.updated = Date.now(); commit(); refreshViews(); }
+  else if (t.id === 'link') {
+    const v = t.value.trim(), u = !v || /^https:\/\//i.test(v) ? v : `https://${v.replace(/^http:\/\//i, '')}`;
+    if (u && !URL.canParse(u)) return toast('That does not look like a link.');
+    e.link = u; e.updated = Date.now(); commit(); refreshViews();
+  }
+  else if (t.id === 'readyAt') { db.settings.readyAt = +t.value; store(); newlyReady(db.entries, limit()); }
   else if (t.id === 'score') { e.score = +t.value; e.updated = Date.now(); commit(); }
   else if (t.id === 'start' || t.id === 'finish') { e[t.id] = t.value; e.updated = Date.now(); commit(); }
   else if (t.dataset.row) { imp.rows[t.dataset.row].use = t.checked; drawImportKeep(); }
-  else if (t.dataset.pick) { const r = imp.rows[t.dataset.pick]; r.pick = +t.value; r.use = !(r.options[r.pick] && find(r.options[r.pick].id)); drawImportKeep(); }
+  else if (t.dataset.pick) { const r = imp.rows[t.dataset.pick]; r.pick = +t.value; r.use = !(r.options[r.pick] && inList(r.options[r.pick])); drawImportKeep(); }
   else if (t.type === 'file' && t.files[0]) {
     const f = t.files[0];
     if (t.id === 'restoreFile') await restore(f); else { imp.text = await f.text(); draw(); }
@@ -432,7 +477,7 @@ view.addEventListener('error', ev => { if (ev.target.tagName === 'IMG') ev.targe
 // Keep up with the other device: on open, on return, when internet comes back, and each minute while visible.
 addEventListener('online', syncNow);
 addEventListener('offline', showSync);
-document.addEventListener('visibilitychange', syncNow);
+document.addEventListener('visibilitychange', () => { syncNow(); if (document.visibilityState === 'visible') checkNew(); });
 setInterval(() => { if (document.visibilityState === 'visible') syncNow(); }, 60000);
 // Another tab in this browser saved the list: take its copy instead of overwriting it.
 addEventListener('storage', ev => {
@@ -444,6 +489,6 @@ addEventListener('storage', ev => {
 });
 
 draw();
-syncNow();
+syncNow().then(() => checkNew()); // after syncing, so it checks the current list
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

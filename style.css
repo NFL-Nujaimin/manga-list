@@ -45,6 +45,10 @@ select.field{background-image:linear-gradient(45deg,transparent 50%,var(--soft) 
 .info{padding:10px 4px 10px 12px;min-width:0;display:flex;flex-direction:column;gap:3px;flex:1}
 .title{font-weight:700;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .meta{font-size:14px;color:var(--soft)}
+.new{align-self:flex-start;font-size:13px;font-weight:600;color:var(--soft)}
+.new.on{background:var(--obi);color:var(--obi-ink);border-radius:6px;padding:2px 8px;margin-top:2px}
+.news{background:var(--card);border-radius:12px;padding:14px;display:grid;gap:10px}
+a.btn{text-decoration:none;display:grid;place-items:center}
 .side{flex:none;width:68px;display:grid;place-items:center}
 .plus,.add{min-width:52px;height:44px;border-radius:12px;background:var(--fill);font-weight:700}
 .add{background:var(--ink);color:var(--bg);font-size:15px}

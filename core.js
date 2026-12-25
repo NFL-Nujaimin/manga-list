@@ -49,16 +49,16 @@ export function cleanEntries(list) {
     id: String(e.id), english: str(e.english, 400), romaji: str(e.romaji, 400), name: str(e.name, 400), native: str(e.native, 400),
     cover: https(str(e.cover)), kind: str(e.kind, 20) || 'Manga', pub: str(e.pub, 30), total: num(e.total), year: num(e.year),
     genres: Array.isArray(e.genres) ? e.genres.map(g => str(g, 40)).filter(Boolean) : [],
-    about: str(e.about), url: https(str(e.url)),
+    about: str(e.about), url: https(str(e.url)), link: https(str(e.link, 1000)),
     status: Object.hasOwn(STATUSES, e.status) ? e.status : 'plan', progress: num(e.progress), score: Math.min(10, num(e.score)),
     notes: str(e.notes, 20000), start: date(e.start), finish: date(e.finish), added: num(e.added), updated: num(e.updated), rev: num(e.rev) || num(e.updated) || 1,
   })).filter(e => !seen.has(e.id) && seen.add(e.id));
 }
 
 /* ---------- list rules ---------- */
-export function newEntry(media, status, progress = 0) {
+export function newEntry({ ids, alts, rank, ...media }, status, progress = 0) {
   const now = Date.now();
-  const e = { name: '', ...media, status: 'plan', progress, score: 0, notes: '', start: '', finish: '', added: now, updated: now };
+  const e = { name: '', link: '', ...media, status: 'plan', progress, score: 0, notes: '', start: '', finish: '', added: now, updated: now };
   if (status !== 'plan') setStatus(e, status);
   return e;
 }
@@ -114,15 +114,11 @@ async function ask(query, variables, signal) {
 }
 const args = country => `type:MANGA,format_not_in:[NOVEL],isAdult:false${country ? `,countryOfOrigin:${country}` : ''}`;
 
-export async function search(text, country, page, signal) {
-  const filter = ['JP', 'KR', 'CN'].includes(country) ? country : '';
-  const q = text
-    ? `query($s:String,$p:Int){Page(page:$p,perPage:20){pageInfo{hasNextPage} media(search:$s,sort:SEARCH_MATCH,${args(filter)}){${FIELDS}}}}`
-    : `query($p:Int){Page(page:$p,perPage:20){pageInfo{hasNextPage} media(sort:TRENDING_DESC,${args(filter)}){${FIELDS}}}}`;
-  const { Page } = await ask(q, text ? { s: text, p: page } : { p: page }, signal);
-  return { items: Page.media.map(fromAniList), more: Page.pageInfo.hasNextPage };
-}
-const letters = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+const page20 = (sort, filter) => `Page(page:$p,perPage:20){pageInfo{hasNextPage} media(${sort},${args(['JP', 'KR', 'CN'].includes(filter) ? filter : '')}){${FIELDS}}}`;
+const results = ({ Page }) => ({ items: Page.media.map(fromAniList), more: Page.pageInfo.hasNextPage });
+export const search = async (text, country, page, signal) => results(await ask(`query($s:String,$p:Int){${page20('search:$s,sort:SEARCH_MATCH', country)}}`, { s: text, p: page }, signal));
+export const trending = async (country, page, signal) => results(await ask(`query($p:Int){${page20('sort:TRENDING_DESC', country)}}`, { p: page }, signal));
+export const letters = t => t.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 export const sameName = (m, t) => [m.english, m.romaji, m.native].some(n => letters(n) === letters(t));
 // Several titles per request, because AniList limits requests per minute.
 export async function matchTitles(titles) {
